@@ -36,6 +36,9 @@ std::filesystem::path executable_path() {
     wchar_t exe[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     return length == 0 || length == MAX_PATH ? std::filesystem::path() : std::filesystem::path(exe);
+#elif CONKER_PS5
+    // A title is always its folder's eboot.bin, and the console has no readlink (a call to it ends the title).
+    return std::filesystem::path("/app0") / "eboot.bin";
 #else
     char self[PATH_MAX] = {};
 #if defined(__APPLE__)

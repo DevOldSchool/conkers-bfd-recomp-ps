@@ -288,6 +288,9 @@ in_package() {
     cp "$art/pic0.dds" "$art/pic1.dds" "$app/sce_sys/"
     cp "$snd0" "$app/sce_sys/snd0.at9"
     cp "$vulkan/runtime/libc.prx" "$app/sce_module/libc.prx"
+    # UNCENSORED's generated words, beside eboot.bin as the desktop packages put them beside the
+    # executable (src/enhancements/uncensored/uncensored.cpp; their own license in NOTICE.md).
+    cp -R /src/assets/uncensored "$app/uncensored"
     # The console's own checks of what it reads: PS5_Vulkan's asset validation and the converter's.
     bash "$vulkan/tools/validate-assets.sh" "$app/sce_sys"
     "$native_tool" self --inspect --file "$app/eboot.bin" > /dev/null
