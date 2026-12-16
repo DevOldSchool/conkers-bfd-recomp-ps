@@ -25,6 +25,8 @@
 //       SHOW FPS       the frames the game draws per second, in the corner, on every screen
 //       SHOW POSITION  Conker's scene, position and facing, and the camera's yaw and pitch, under
 //                      it, during play
+//       FREE CAMERA    the view leaves Conker and flies with the keyboard and mouse (W A S D, Space
+//                      and C, Shift, the right button held looks; src/enhancements/free_camera)
 //       INSPECT        the mouse points at something to name it (an actor and its model, an
 //                      attachment, a prop, the function that drew it), the wheel looks behind it, a
 //                      left click picks it out, highlighted and reported in the console, a right
@@ -54,6 +56,11 @@
 //     LOAD REPORT      a list of those; A checks one (it may come from anyone) and starts its save,
 //                      where and as it was made, on a copy (saves/debug/); R starts it at its
 //                      checkpoint instead, as the game itself would
+//     LOAD SCENE       a scene number (0 to 68, the empty slots too: docs/scenes.md) and an entrance;
+//                      GO has the game change to it, as a scene's exit does (func_1501C730). LEVEL
+//                      FROM names a real scene to load in its place with the slot's contents (its
+//                      records, props, characters, paths and nav graph, and no scripts), to see what
+//                      a slot without a level still holds, and CHARACTERS off leaves the characters out
 //
 // The first page also shows where Conker is and where the camera looks, and opening the menu prints
 // them (with the camera's position, look-at point and forward vector). Without Conker (the title)
@@ -75,6 +82,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,6 +92,7 @@
 #include "enhancements/debug_menu/debug_menu.hpp"
 #include "enhancements/frame_rate/latency.hpp"
 #include "enhancements/object_inspector/object_inspector.hpp"
+#include "enhancements/free_camera/free_camera.hpp"
 #include "enhancements/pause_save/resume_point.hpp"
 #include "enhancements/quit_game/quit_game.hpp"
 #include "enhancements/status.hpp"
@@ -107,6 +116,7 @@ extern char** environ;
 
 extern "C" void func_15042D94(uint8_t* rdram, recomp_context* ctx);
 extern "C" void func_80010F30(uint8_t* rdram, recomp_context* ctx);
+extern "C" void func_1501C730(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
 
@@ -114,6 +124,7 @@ using conker::resume::Position;
 
 inline gpr kseg0(uint32_t address) { return static_cast<gpr>(static_cast<int32_t>(address)); }
 
+constexpr uint32_t kSceneChange = 0x800BE615;   // D_800BE615: a scene change pending, 0 when none
 constexpr uint32_t kMenuHandler = 0x800E0B94;   // D_800E0B94: func_151E51EC's handler, 0 in play
 constexpr uint32_t kEntrance = 0x800DD2C0;      // D_800DD2C0: the entrance the scene was entered by
 constexpr uint32_t kPadPressed = 0x800BE930;    // D_800BE930: buttons pressed this frame, per pad
@@ -162,9 +173,9 @@ constexpr int kSteps[] = {1, 10, 100, 1000};
 
 using Clock = std::chrono::steady_clock;
 
-enum class Page { Main, DebugView, Enhancements, Controls, Mods, Teleport, Spots, Snapshots, Reports };
-enum MainRow { kDebugView, kEnhancements, kControls, kMods, kTeleport, kLoadSnapshot, kSaveReport, kLoadReport, kMainRows };
-enum DebugViewRow { kShowFps, kShowPosition, kInspect, kAntialiasing, kPacks, kSharpDistance, kDebugViewRows };
+enum class Page { Main, DebugView, Enhancements, Controls, Mods, Teleport, Spots, Snapshots, Reports, Scene };
+enum MainRow { kDebugView, kEnhancements, kControls, kMods, kTeleport, kLoadSnapshot, kSaveReport, kLoadReport, kLoadScene, kMainRows };
+enum DebugViewRow { kShowFps, kShowPosition, kInspect, kFreeCamera, kAntialiasing, kPacks, kSharpDistance, kDebugViewRows };
 // The controls page's rows: these, then a row for each of the mapped buttons (for the keyboard, then
 // its stick, walk and zoom keys), then RESET BUTTONS.
 enum ControlsRow { kController, kInvertAim, kStickAim, kMouseAim, kInvertMouseAim, kFirstMappedRow };
@@ -181,6 +192,8 @@ constexpr auto kListenFor = std::chrono::seconds(5);
 constexpr int kKeyboardDevice = 1;
 constexpr int kDevices = conker::input::kPorts + 1;
 int device_port(int device) { return device <= kKeyboardDevice ? 0 : device - 1; }
+enum SceneRow { kSceneNumber, kSceneEntrance, kSceneLender, kSceneCharacters, kSceneGo, kSceneRows };
+constexpr int kScenes = 69;  // scene slots, 0 to 68
 enum TeleportRow { kX, kY, kZ, kFacing, kCameraYaw, kStep, kGo, kResetToCurrent, kRemember, kSpotList, kTeleportRows };
 
 bool g_open_requested = false;
@@ -203,6 +216,18 @@ Page g_page = Page::Main;
 int g_row = 0;           // on the first page
 int g_view_row = 0;      // on the debug view page
 int g_teleport_row = 0;
+int g_scene_row = 0;     // on the load scene page
+int g_scene = 0;         // the scene it would load
+int g_scene_entrance = 0;
+int g_scene_lender = -1;   // LEVEL FROM: the scene it would borrow a level from, or -1
+int g_scene_request = -1;  // the scene GO asked for, changed to once the pause has closed
+int g_scene_request_entrance = 0;
+// From GO until the next GO (conker_scene_borrow): the scene whose asset lookups are changed, or
+// -1, and the slot whose contents it is given, or -1.
+std::atomic<int> g_borrow_scene{-1};
+std::atomic<int> g_borrow_contents{-1};
+bool g_scene_characters = true;            // CHARACTERS: the scene's character placements are loaded
+std::atomic<bool> g_borrow_characters{true};
 int g_switch_row = 0;    // on the enhancements page, a list like the reports'
 int g_switch_top = 0;    // and its first row shown
 int g_mod_row = 0;       // on the mods page, a list like the reports'
@@ -470,13 +495,14 @@ std::vector<std::string> wrap_lines(const std::string& text, size_t max_lines) {
 // The chapter a scene belongs to, as the CHAPTERS menu names it, or "SCENE n" for the rest. Each
 // sub-chapter there (bank 8, one record per chapter) starts an event, and the event table at
 // D_80087430 (0x14-byte records: name, id, scene +8, entrance +0xA) gives that event's scene; the
-// scenes no sub-chapter starts in are placed by the named events the table puts in them. Scene 6
-// is Windy's, though IT'S WAR also starts there.
+// scenes no sub-chapter starts in are placed by the named events the table puts in them, or (0x19,
+// 0x27, 0x2E, 0x3D, 0x42, 0x44) by the scenes their exits lead to. Scene 6 is Windy's, though
+// IT'S WAR also starts there. docs/scenes.md lists every scene.
 std::string scene_label(int scene) {
     switch (scene) {
-        case 0x29:
+        case 0x29: case 0x2E:
             return "HUNGOVER";
-        case 0x00: case 0x06: case 0x2C:
+        case 0x00: case 0x06: case 0x27: case 0x2C:
             return "WINDY";
         case 0x07: case 0x0A: case 0x0B: case 0x12: case 0x17:
             return "BATS TOWER";
@@ -484,9 +510,9 @@ std::string scene_label(int scene) {
             return "BARN BOYS";
         case 0x35: case 0x37:
             return "SLOPRANO";
-        case 0x02: case 0x14: case 0x31: case 0x32: case 0x43:
+        case 0x02: case 0x14: case 0x19: case 0x31: case 0x32: case 0x42: case 0x43: case 0x44:
             return "UGA BUGA";
-        case 0x3C: case 0x41:
+        case 0x3C: case 0x3D: case 0x41:
             return "SPOOKY";
         case 0x04: case 0x0E: case 0x13: case 0x1B: case 0x1C: case 0x1E: case 0x23: case 0x26: case 0x28: case 0x2F:
             return "IT'S WAR";
@@ -507,6 +533,25 @@ std::string scene_label(int scene) {
         default:
             return "SCENE " + std::to_string(scene);
     }
+}
+
+// The slots that hold no scene (docs/scenes.md): no level bundle in bank 04, or its 374-byte stub.
+bool empty_scene_slot(int scene) {
+    switch (scene) {
+        case 3: case 5: case 8: case 9: case 13: case 15: case 17: case 21: case 22: case 31: case 32: case 42: case 62:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// For the load scene page: the scene's chapter, or that the slot is empty.
+std::string scene_slot_label(int scene) {
+    if (empty_scene_slot(scene)) {
+        return "EMPTY SLOT";
+    }
+    const std::string label = scene_label(scene);
+    return label.rfind("SCENE ", 0) == 0 ? "" : label;
 }
 
 // The CHAPTERS menu's sub-chapters, in its order (its strings, archive entry [0x1C, 0, 2]): a
@@ -805,7 +850,7 @@ void draw_page(uint8_t* rdram, recomp_context* ctx) {
             draw_title(rdram, ctx, "DEBUG MENU");
             draw_rows(rdram, ctx,
                       {"DEBUG VIEW", "ENHANCEMENTS", "CONTROLS", "MODS", "TELEPORT", "LOAD SNAPSHOT", "SAVE DEBUG REPORT",
-                       "LOAD REPORT"},
+                       "LOAD REPORT", "LOAD SCENE"},
                       g_row, 0, kMainRows);
             break;
         case Page::DebugView:
@@ -814,6 +859,7 @@ void draw_page(uint8_t* rdram, recomp_context* ctx) {
                       {std::string("SHOW FPS  ") + on_off(g_show_fps),
                        std::string("SHOW POSITION  ") + on_off(g_show_position),
                        std::string("INSPECT  ") + on_off(conker::inspector::active()),
+                       std::string("FREE CAMERA  ") + on_off(conker::free_camera::active()),
                        "AA  " + antialiasing_words(),
                        std::string("PACKS  ") + on_off(conker::display::texture_packs()),
                        std::string("SHARP DISTANCE  ") + on_off(conker::display::sharp_distance())},
@@ -896,6 +942,16 @@ void draw_page(uint8_t* rdram, recomp_context* ctx) {
                        "CAMERA YAW  " + std::to_string(static_cast<int>(std::lround(g_target.camera_yaw))),
                        std::string("STEP  ") + text, "GO", "RESET TO CURRENT", "REMEMBER", "SPOTS  " + std::to_string(g_spots.size())},
                       g_teleport_row, 0, kTeleportRows);
+            break;
+        case Page::Scene:
+            draw_title(rdram, ctx, "LOAD SCENE");
+            draw_rows(rdram, ctx,
+                      {"SCENE  " + std::to_string(g_scene) + "  " + scene_slot_label(g_scene),
+                       "ENTRANCE  " + std::to_string(g_scene_entrance),
+                       g_scene_lender < 0 ? std::string("LEVEL FROM  OFF")
+                                          : "LEVEL FROM  " + std::to_string(g_scene_lender) + "  " + scene_slot_label(g_scene_lender),
+                       std::string("CHARACTERS  ") + on_off(g_scene_characters), "GO"},
+                      g_scene_row, 0, kSceneRows);
             break;
         case Page::Spots: {
             const int count = static_cast<int>(g_spots.size());
@@ -1253,6 +1309,19 @@ int32_t main_page(uint8_t* rdram, int vertical, int horizontal, bool fresh_horiz
             g_snapshots = g_row == kLoadReport ? conker::resume::list_reports() : conker::resume::list_snapshots();
             open_list(g_row == kLoadReport ? Page::Reports : Page::Snapshots);
             break;
+        case kLoadScene: {
+            if (!(pressed & conker::input::kA)) {
+                return 0;
+            }
+            Position here;
+            if (!conker::resume::current_position(rdram, &here) || conker::net::active() ||
+                MEM_BU(0, kseg0(kMultiplayerMatch)) != 0) {
+                show_message("ONLY IN A GAME OF YOUR OWN");
+                return kSelectSound;
+            }
+            g_page = Page::Scene;
+            break;
+        }
         case kSaveReport:
             if (!(pressed & conker::input::kA)) {
                 return 0;
@@ -1285,6 +1354,9 @@ int32_t debug_view_page(int vertical, int horizontal, bool fresh_horizontal, uin
             break;
         case kInspect:
             conker::inspector::set_active(!conker::inspector::active());
+            break;
+        case kFreeCamera:
+            conker::free_camera::set_active(!conker::free_camera::active());
             break;
         case kAntialiasing:
             step_antialiasing(horizontal < 0 ? -1 : 1);
@@ -1513,6 +1585,50 @@ int32_t mods_page(int vertical, int horizontal, bool fresh_horizontal, uint16_t 
     return kSelectSound;
 }
 
+// LOAD SCENE: the change itself is made once the pause has closed (conker_debug_menu_tick).
+int32_t scene_page(uint8_t* rdram, int vertical, int horizontal, bool fresh_horizontal, uint16_t pressed) {
+    if (pressed & conker::input::kB) {
+        g_page = Page::Main;
+        return kSelectSound;
+    }
+    if (vertical != 0) {
+        g_scene_row = (g_scene_row + vertical + kSceneRows) % kSceneRows;
+        return kMoveSound;
+    }
+    if (g_scene_row == kSceneNumber && horizontal != 0) {
+        g_scene = (g_scene + horizontal + kScenes) % kScenes;
+        return fresh_horizontal ? kMoveSound : 0;
+    }
+    if (g_scene_row == kSceneEntrance && horizontal != 0) {
+        g_scene_entrance = std::clamp(g_scene_entrance + horizontal, 0, 255);
+        return fresh_horizontal ? kMoveSound : 0;
+    }
+    if (g_scene_row == kSceneLender && horizontal != 0) {
+        // OFF, then the scenes that have a level to lend
+        do {
+            g_scene_lender = (g_scene_lender + 1 + horizontal + kScenes + 1) % (kScenes + 1) - 1;
+        } while (g_scene_lender >= 0 && empty_scene_slot(g_scene_lender));
+        return fresh_horizontal ? kMoveSound : 0;
+    }
+    if (g_scene_row == kSceneCharacters && ((pressed & conker::input::kA) || (horizontal != 0 && fresh_horizontal))) {
+        g_scene_characters = !g_scene_characters;
+        return kSelectSound;
+    }
+    if (!(pressed & conker::input::kA) || g_scene_row != kSceneGo) {
+        return 0;
+    }
+    // With a lender the game changes to the lender, which is given this slot's contents.
+    g_borrow_scene = g_scene_lender >= 0 ? g_scene_lender : !g_scene_characters ? g_scene : -1;
+    g_borrow_contents = g_scene_lender >= 0 ? g_scene : -1;
+    g_borrow_characters = g_scene_characters;
+    g_scene_request = g_scene_lender >= 0 ? g_scene_lender : g_scene;
+    g_scene_request_entrance = g_scene_entrance;
+    std::printf("[conker] debug menu: load scene %d, entrance %d, level from %d, characters %s\n", g_scene,
+                g_scene_entrance, g_scene_lender, g_scene_characters ? "on" : "off");
+    close_menu(rdram);
+    return kSelectSound;
+}
+
 int32_t teleport_page(uint8_t* rdram, int vertical, int horizontal, bool fresh_horizontal, uint16_t pressed) {
     if (pressed & conker::input::kB) {
         g_page = Page::Main;
@@ -1657,6 +1773,9 @@ int32_t menu_frame(uint8_t* rdram, recomp_context* ctx) {
         case Page::Teleport:
             sound = teleport_page(rdram, vertical, horizontal, fresh_horizontal, pressed);
             break;
+        case Page::Scene:
+            sound = scene_page(rdram, vertical, horizontal, fresh_horizontal, pressed);
+            break;
         case Page::Spots:
         case Page::Snapshots:
         case Page::Reports:
@@ -1723,6 +1842,15 @@ extern "C" void conker_debug_menu_tick(uint8_t* rdram, recomp_context* ctx) {
         draw_text(rdram, ctx, kOverlayX, y + kLineHeight, kLeft, 0xFFFFFFFF, camera_line(rdram));
         y += 2 * kLineHeight;
     }
+    // A scripted comparison (CONKER_FREE_CAMERA_FRAME) wants the picture alone.
+    static const bool scripted_camera = std::getenv("CONKER_FREE_CAMERA_FRAME") != nullptr;
+    if (conker::free_camera::active() && !g_active && overlay_allowed && !scripted_camera) {
+        float look_x, look_y;
+        const bool pad = conker::input::right_stick(&look_x, &look_y);
+        draw_text(rdram, ctx, kOverlayX, y, kLeft, 0x80FF80FF,
+                  pad ? "FREE CAMERA  STICKS  R L UP DOWN  Z FAST" : "FREE CAMERA  WASD  SPACE C  SHIFT  RIGHT DRAG");
+        y += kLineHeight;
+    }
     if (conker::inspector::active()) {
         conker::inspector::report_pick(rdram);
         for (int line = 0; line < 4 && !g_active; line++) {
@@ -1734,6 +1862,22 @@ extern "C" void conker_debug_menu_tick(uint8_t* rdram, recomp_context* ctx) {
         }
     }
 
+    // LOAD SCENE's change, once the pause it was asked from has closed and play is back:
+    // func_1501C730(2, scene, entrance, 0, 0), as a scene's exit asks for the next scene.
+    if (g_scene_request >= 0 && !g_active && MEM_BU(0, kseg0(kPauseOpen)) == 0) {
+        if (MEM_BU(0, kseg0(kMenuHandler)) == 0 && MEM_BU(0, kseg0(kSceneChange)) == 0) {
+            recomp_context saved = *ctx;
+            ctx->r4 = 2;
+            ctx->r5 = g_scene_request;
+            ctx->r6 = g_scene_request_entrance;
+            ctx->r7 = 0;
+            MEM_W(kOutgoingArg, ctx->r29) = 0;
+            func_1501C730(rdram, ctx);
+            *ctx = saved;
+            std::printf("[conker] debug menu: changing to scene %d\n", g_scene_request);
+        }
+        g_scene_request = -1;
+    }
     if (g_active && !g_controls_only && MEM_BU(0, kseg0(kPauseOpen)) == 0) {
         g_active = false;  // the pause went away by itself (the game quit to the title, say)
         g_holding = false;
@@ -1809,6 +1953,51 @@ extern "C" void conker_debug_menu_tick(uint8_t* rdram, recomp_context* ctx) {
     }
 }
 
+// At the start of func_1502AC88(directory, entry, out), which looks an entry up in one of the asset
+// directories: the table of banks at ROM 0xAB1950, a bank's entries, an entry's children. LOAD
+// SCENE's LEVEL FROM loads the lending scene, so that everything the game keys by scene number is
+// a real scene's (a slot's own number crashed in the player's set-up whatever it held), and gives
+// it the slot's contents: where the lender's entry is asked for in the banks of scene records (0C),
+// props (0B), characters (0E), actor paths (10) and nav graphs (19), the slot's is looked up in its
+// place, and in the script bank (06) an empty one, since the lender's scripts are about characters
+// that are not there. The level (04) and header (15) stay the lender's. CHARACTERS off looks up an
+// empty character list, with or without a lender.
+extern "C" void conker_scene_borrow(uint8_t* /*rdram*/, recomp_context* ctx) {
+    const int scene = g_borrow_scene.load(std::memory_order_relaxed);
+    if (scene < 0 || static_cast<int32_t>(ctx->r5) != scene) {
+        return;
+    }
+    constexpr uint32_t kBankTable = 0xAB1950;
+    constexpr uint32_t kScriptBank = 0x06, kCharacterBank = 0x0E;
+    constexpr uint32_t kContentBanks[] = {0x0B, 0x0C, kCharacterBank, 0x10, 0x19};
+    constexpr int kEmptySlot = 5;  // slot 5 has no script and an empty character list
+    const std::span<const uint8_t> rom = recomp::get_rom();
+    const auto word = [&rom](uint32_t at) -> uint32_t {
+        return at + 4 <= rom.size() ? (uint32_t(rom[at]) << 24) | (uint32_t(rom[at + 1]) << 16) | (uint32_t(rom[at + 2]) << 8) | rom[at + 3]
+                                    : 0;
+    };
+    const uint32_t directory = static_cast<uint32_t>(ctx->r4) & 0x0FFFFFFF;
+    const auto is_bank = [&](uint32_t bank) { return directory == kBankTable + word(kBankTable + bank * 8); };
+    const int contents = g_borrow_contents.load(std::memory_order_relaxed);
+    if (is_bank(kCharacterBank) && !g_borrow_characters.load(std::memory_order_relaxed)) {
+        ctx->r5 = kEmptySlot;
+        return;
+    }
+    if (contents < 0) {
+        return;
+    }
+    if (is_bank(kScriptBank)) {
+        ctx->r5 = kEmptySlot;
+        return;
+    }
+    for (const uint32_t bank : kContentBanks) {
+        if (is_bank(bank)) {
+            ctx->r5 = contents;
+            return;
+        }
+    }
+}
+
 // Before func_151E51EC calls the screen's handler and func_151E84B0 its drawing: while the menu
 // holds the game, neither runs (the empty func_151DE6CC does, in their place).
 extern "C" int conker_debug_menu_holding_game() { return g_active && g_holding ? 1 : 0; }
@@ -1832,13 +2021,15 @@ extern "C" void conker_debug_menu_pads(uint8_t* rdram, recomp_context* ctx) {
     }
     // EXIT GAME on the title holds the pads too, the stick with them (src/enhancements/quit_game).
     const bool exit_holds = !g_active && conker::quit_game::holds_pads();
-    if (!g_active && !g_pads_held && !exit_holds) {
+    // The free camera flies with the keyboard, which is controller 1's too: Conker stands still.
+    const bool flying = conker::free_camera::active();
+    if (!g_active && !g_pads_held && !exit_holds && !flying) {
         return;
     }
     for (int pad = 0; pad < kPadCount; pad++) {
         const int offset = kPads + pad * kPadSize;
         MEM_H(offset, ctx->r29) = 0;
-        if (g_active || exit_holds) {
+        if (g_active || exit_holds || flying) {
             MEM_B(offset + 2, ctx->r29) = 0;  // the stick too, while the menu is up
             MEM_B(offset + 3, ctx->r29) = 0;
         }

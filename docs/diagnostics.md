@@ -46,6 +46,24 @@ recompiled functions that called it.
   cursor there and picks what is under it every 60 frames, moving to the next
   spot after each, so a scripted run prints what is at those spots
   (`[conker] inspect: picked ...`).
+* FREE CAMERA, on the debug menu's DEBUG VIEW page: the view leaves Conker
+  and flies on its own, to look over a level or get close to something far
+  from him. The game goes on underneath with its buttons unread, so Conker
+  stands still, and nothing he does moves the view. On the keyboard W A S D
+  fly, Space and C (or E and Q) go up and down, Shift is faster, the mouse
+  looks while its right button is held and the arrow keys look too. On a
+  controller the left stick flies, the right stick looks, R and L go up and
+  down and Z is faster. With INSPECT on as well the mouse still picks things
+  out. Turning it off gives the game's own camera back. Not online. See
+  `src/enhancements/free_camera/free_camera.hpp`.
+* `CONKER_FREE_CAMERA=<x>,<y>,<z>,<yaw>,<pitch>` (degrees) starts with FREE
+  CAMERA on at that pose: opening the debug menu while flying prints the
+  scene and the camera's position, yaw and pitch
+  (`[conker] debug menu: camera at ...`). Any other value starts it where the
+  game's camera is. `CONKER_FREE_CAMERA_FRAME=<n>` keeps it off until game
+  frame n, so a pad script can reach the scene first, and then keeps it
+  exactly there, with no hint line, for a before and after pair of
+  screenshots.
 * `CONKER_DUMP_TEXTURES=<dir>` (RT64 build) writes each texture the game
   loads to `<dir>` once, as RT64's `<hash>.v5.png`, `.tmem` and `.tile.json`
   files, the starting point for a texture pack. `tools/font_pack.py --dump
@@ -604,3 +622,22 @@ across), not the shadow.
 from boot or from a debug report that check our fixes still hold, and with `--without-fix` that each
 case fails without its fix. It adds `CONKER_TEST_EXIT_AT`, `CONKER_TEST_SPEED`, `CONKER_TEST_ASPECT`,
 `CONKER_TEST_OFF` and `CONKER_SAVE_CHECK_PLAY`; see [tests/regress/README.md](../tests/regress/README.md).
+
+## Uncensored
+
+* `CONKER_UNCENSORED_LOG=1` prints each subtitle it writes out (scene,
+  script, text).
+* `CONKER_UNCENSORED_DUMP=<stream>` (or `all`) writes the dialogue stream as
+  the RSP loads it for the mixer, words included, to
+  `uncensored_dump_<stream>.raw` in the working folder (signed 16-bit, 22050 Hz,
+  by stream position).
+* `CONKER_UNCENSORED_PLAY=<from>:<to>` plays stream `<to>` wherever the game
+  starts `<from>`, to hear a stream's words without reaching its scene: the
+  intro starts stream 116 first.
+* `CONKER_UNCENSORED_OFFSET=<samples>` moves every word, for checking.
+
+The game's own decode of a stream runs one MP3 frame (576 samples) behind an
+FFmpeg decode of the same frames, at 0.871 of its level (measured 2026-12-14);
+`fills.cuf` is timed by FFmpeg and moved at load. `tools/uncensored/build_fills.py`
+packs the words; `tools/uncensored/subtitle_words.py` finds the subtitle words
+from a ROM with uncensored subtitles.
