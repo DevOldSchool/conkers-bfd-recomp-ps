@@ -95,6 +95,11 @@ make the title GPL-3.0 as a whole), every library's notice, and `SOURCE.txt` wit
 and dependency revisions. Licenses the build does not keep are in `tools/ps5/licenses`; a library
 added to the title needs an entry in `tools/ps5/package_notices.py`.
 
+UNCENSORED's generated words (`assets/uncensored`: `fills.cuf`, `samples.cup` and their
+`NOTICE.md`, non-commercial use only) go in the title folder's `uncensored/`, beside `eboot.bin`,
+as the desktop packages put them beside the executable. Without them UNCENSORED says it is
+unavailable in `conker.log`.
+
 ## Install
 
 1. Copy `dist/PPSA92064` to `/data/homebrew/` on the console (FTP).
