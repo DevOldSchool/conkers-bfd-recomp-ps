@@ -87,12 +87,44 @@ func = "func_800095A0"
 before_vram = 0x100095D4
 text = "{ void osAiGetLength_recomp(uint8_t*, recomp_context*); void conker_audio_queued(uint8_t*, recomp_context*); uint64_t saved_v0 = ctx->r2; osAiGetLength_recomp(rdram, ctx); ctx->r3 = ctx->r2; ctx->r2 = saved_v0; conker_audio_queued(rdram, ctx); }"
 
+# func_151F2E88 (mp3_make_samples) queues the mixer's loads of the decoded MP3 stream. The hook runs
+# the function itself through a nested call, then notes those loads, so UNCENSORED can lay its words
+# over the samples as the RSP loads them. See src/enhancements/mp3_streams/mp3_streams.cpp.
+[[patches.hook]]
+func = "func_151F2E88"
+before_vram = 0x151F2E88
+text = "{ int conker_mp3_streams_inside(void); void conker_mp3_streams_wrap(uint8_t*, recomp_context*); if (!conker_mp3_streams_inside()) { conker_mp3_streams_wrap(rdram, ctx); return; } }"
+
+# func_1502460C runs a script's commands; at 0x150247A8 its open-a-speech-bubble command has the
+# text in $a0. UNCENSORED shows a censored subtitle with its words written out instead
+# (src/enhancements/uncensored/uncensored.cpp).
+[[patches.hook]]
+func = "func_1502460C"
+before_vram = 0x150247A8
+text = "{ void conker_uncensored_text(uint8_t*, recomp_context*); conker_uncensored_text(rdram, ctx); }"
+
+# __conker_audio_1263C (0x1001263C: stream, volume, pan) starts every dialogue stream. CONKER_UNCENSORED_PLAY swaps
+# which one, to check UNCENSORED's words without reaching their scene (uncensored.cpp).
+[[patches.hook]]
+func = "__conker_audio_1263C"
+before_vram = 0x1001263C
+text = "{ void conker_uncensored_swap_stream(uint8_t*, recomp_context*); conker_uncensored_swap_stream(rdram, ctx); }"
+
 # func_15015E80 sizes the frame display list buffers when a scene loads: more room for what this port
 # draws besides the game (src/fixes/display_list_room.cpp).
 [[patches.hook]]
 func = "func_15015E80"
 before_vram = 0x15015E80
 text = "{ void conker_display_list_room(uint8_t*, recomp_context*); conker_display_list_room(rdram, ctx); }"
+
+# func_1502AC88 looks an entry up in an asset directory ($a0 the directory's ROM address, $a1 the
+# entry). The debug menu's LOAD SCENE can load a real scene with the contents of a slot that has
+# no level of its own (LEVEL FROM): the entry asked for is changed to the slot's. See
+# conker_scene_borrow in src/enhancements/debug_menu/debug_menu.cpp.
+[[patches.hook]]
+func = "func_1502AC88"
+before_vram = 0x1502AC88
+text = "{ void conker_scene_borrow(uint8_t*, recomp_context*); conker_scene_borrow(rdram, ctx); }"
 
 # func_80004250 walks the heap once a frame; check the list first and report damage (a write past
 # the end of a block) before the walk follows it. See src/runtime/heap_check.cpp.
@@ -622,7 +654,8 @@ before_vram = 0x15093AD8
 text = "{ uint32_t conker_widescreen_timer_x(uint8_t*, uint32_t); ctx->r5 = (gpr)(int32_t)conker_widescreen_timer_x(rdram, (uint32_t)ctx->r5); }"
 
 # In widescreen the intro (scene 0x21) does not draw Conker while he waits for his cue just past
-# the right edge of the 4:3 view, nor what he holds: func_1502C974, which draws an actor, and
+# the right edge of the 4:3 view, nor what he holds, and Gregg's lesson (scene 0x22) does not draw
+# the microphone he throws once it lies there too: func_1502C974, which draws an actor, and
 # func_150311C4, which draws an attachment (the chainsaw, a glove) on its parent actor, return
 # their display list pointer unchanged. See src/enhancements/display_options/widescreen_intro.cpp.
 # Both also start with the object inspector's draw tags (below).
@@ -642,10 +675,12 @@ text = "{ int conker_inspect_enter(uint8_t*, recomp_context*, uint32_t); if (con
 # rack's rails off the plane its posts' flat sides share, so they don't z-fight under RT64's float
 # depth; see src/fixes/weapon_rack.cpp. It also carries the Heist multiplayer map's alcove tunnel
 # ceiling on over a slit of background seen from the red corridor; see src/fixes/heist_alcove.cpp.
+# And it moves the pub table candle's two halves under its flame (scene 29, the boot intro); see
+# src/fixes/pub_candle.cpp.
 [[patches.hook]]
 func = "func_1510B958"
 before_vram = 0x1510B958
-text = "{ void conker_level_seams(uint8_t*, recomp_context*); conker_level_seams(rdram, ctx); void conker_weapon_rack(uint8_t*, recomp_context*); conker_weapon_rack(rdram, ctx); void conker_heist_alcove(uint8_t*, recomp_context*); conker_heist_alcove(rdram, ctx); }"
+text = "{ void conker_level_seams(uint8_t*, recomp_context*); conker_level_seams(rdram, ctx); void conker_weapon_rack(uint8_t*, recomp_context*); conker_weapon_rack(rdram, ctx); void conker_heist_alcove(uint8_t*, recomp_context*); conker_heist_alcove(rdram, ctx); void conker_pub_candle(uint8_t*, recomp_context*); conker_pub_candle(rdram, ctx); }"
 
 # In widescreen the game culls to the widened view rather than its 4:3 view: func_1501B22C, which
 # builds a camera's view planes, gets a horizontal field of view opened to the rendered picture's
@@ -699,11 +734,12 @@ text = "{ void conker_rumble_banner(uint8_t*, recomp_context*); conker_rumble_ba
 
 # Every sound effect starts in sndp_play_sound(player, sound, volume, flags); chosen sounds play a
 # haptic pattern on a DualSense. See src/enhancements/haptics/haptics.cpp; CONKER_SOUND_LOG=1 lists
-# the sounds as they start.
+# the sounds as they start. UNCENSORED first swaps the creature bleep for the creature's own chatter
+# (src/enhancements/uncensored/uncensored.cpp).
 [[patches.hook]]
 func = "sndp_play_sound"
 before_vram = 0x10017438
-text = "{ void conker_sound_started(uint8_t*, recomp_context*); void conker_my_view_play(uint8_t*, recomp_context*); conker_sound_started(rdram, ctx); conker_my_view_play(rdram, ctx); }"
+text = "{ void conker_uncensored_sound(uint8_t*, recomp_context*); void conker_sound_started(uint8_t*, recomp_context*); void conker_my_view_play(uint8_t*, recomp_context*); conker_uncensored_sound(rdram, ctx); conker_sound_started(rdram, ctx); conker_my_view_play(rdram, ctx); }"
 
 # Online "my view": the sounds as the local player hears them. The positional sound functions'
 # arguments are kept at their entries, each call to func_80010BE8 says which of them starts a sound,
@@ -1334,3 +1370,18 @@ text = "{ void conker_more_bots_join_slots(uint8_t*, recomp_context*); conker_mo
 func = "func_151E7F60"
 before_vram = 0x151E8008
 text = "{ void conker_more_bots_join_slot(uint8_t*, recomp_context*); conker_more_bots_join_slot(rdram, ctx); }"
+
+# func_1512C490 is the camera's last step each frame (also while paused): it makes the view from the
+# camera's eye and look-at. The debug menu's FREE CAMERA puts its own there first
+# (src/enhancements/free_camera).
+[[patches.hook]]
+func = "func_1512C490"
+before_vram = 0x1512C490
+text = "{ void conker_free_camera(uint8_t*, recomp_context*); conker_free_camera(rdram, ctx); }"
+
+# The function's one way out. It adds to the eye it was given (Conker's sway as he stands, bob, shake,
+# roll, wobble), so the free camera makes the view and its matrix again from its own eye alone.
+[[patches.hook]]
+func = "func_1512C490"
+before_vram = 0x1512D064
+text = "{ void conker_free_camera_after(uint8_t*, recomp_context*); conker_free_camera_after(rdram, ctx); }"
