@@ -18,7 +18,9 @@
 #include "recomp.h"
 #include "librecomp/game.hpp"
 #include "runtime/game.hpp"
+#include "runtime/snapshot.hpp"
 #include "enhancements/switches.hpp"
+#include "net/net_play.hpp"
 #include "platform/process.hpp"
 
 
@@ -168,6 +170,13 @@ bool log_texts() {
 
 }  // namespace
 
+void conker::uncensored::register_snapshot_fields(uint8_t* rdram) {
+    // Snapshots only copy the first 4 MiB. Keep both the current bubbles (including any
+    // page breaks the game has already changed) and the destination of the next one.
+    snapshot::add("uncensored.text", rdram + (kTextRing & 0x1FFFFFFF), kTextCount * kTextSize);
+    snapshot::add("uncensored.next_text", &g_next_text, sizeof(g_next_text));
+}
+
 // Called at 0x150247A8 in func_1502460C, the script command that opens a speech bubble, with $a0 the
 // text it is about to show (the loaded script's own copy), $a1 the script slot * 4 and $t5 the text
 // index. A censored text is copied with each censor run written as its word, and $a0 points at the
@@ -299,37 +308,42 @@ extern "C" void conker_uncensored_swap_stream(uint8_t* /*rdram*/, recomp_context
         }
         return std::pair<int32_t, int32_t>{from, to};
     }();
-    if (swap.first >= 0 && static_cast<int32_t>(ctx->r4) == swap.first) {
+    if (swap.first >= 0 && !conker::net::active() && static_cast<int32_t>(ctx->r4) == swap.first) {
         ctx->r4 = swap.second;
     }
 }
 
-// Creatures that speak gibberish (Barry + Co's bats, the cogs) are bleeped with sound 4, a looping
-// tone the game starts over their chatter. With UNCENSORED on it plays the creature's own
-// gibberish instead: the sound that started just before it, the last of the chatter. Called at the
-// entry of sndp_play_sound(player, sound, volume, flags), on the game or the audio thread.
+// US sound numbers are one-based. In Barry + Co, 572 plays sample 534,
+// the looping censor tone. Sound 4 is a separate short effect and must stay intact.
+// Use only the bats' own one-shot calls. Never replay an arbitrary last sound.
 namespace {
-constexpr uint32_t kBleepSound = 4;
-constexpr uint64_t kChatterVis = 90;  // 1.5 s: older sounds are not this speaker's chatter
-std::atomic<uint32_t> g_last_sound{0};
-std::atomic<uint64_t> g_last_sound_vi{0};
+constexpr uint32_t kBatTone = 572;
+constexpr uint32_t kBatScene = 1;
+constexpr uint32_t kFirstBat = 116;
+constexpr uint32_t kLastBat = 119;
+constexpr uint64_t kBatInterval = 90;
+std::atomic<uint64_t> g_batCall{0};
 }  // namespace
 
-extern "C" void conker_uncensored_sound(uint8_t* /*rdram*/, recomp_context* ctx) {
+extern "C" void conker_uncensored_sound(uint8_t* rdram, recomp_context* ctx) {
     const uint32_t sound = static_cast<uint16_t>(ctx->r5);
+    const bool bat = sound >= kFirstBat && sound <= kLastBat;
+    if ((!bat && sound != kBatTone) || !conker::uncensored::enabled() ||
+        MEM_W(0, kseg0(kScene)) != kBatScene) {
+        return;
+    }
     const uint64_t now = conker::current_vi();
-    if (sound != kBleepSound) {
-        g_last_sound.store(sound, std::memory_order_relaxed);
-        g_last_sound_vi.store(now, std::memory_order_relaxed);
+    if (bat) {
+        g_batCall.store((now << 8) | sound, std::memory_order_relaxed);
         return;
     }
-    const uint32_t last = g_last_sound.load(std::memory_order_relaxed);
-    if (!conker::uncensored::enabled() || last == 0 || now - g_last_sound_vi.load(std::memory_order_relaxed) > kChatterVis) {
-        return;
-    }
-    ctx->r5 = last;
+    const uint64_t call = g_batCall.load(std::memory_order_relaxed);
+    // The first call is also safe on a mid-cutscene restore without sound history.
+    const uint32_t replacement = call && now - (call >> 8) <= kBatInterval
+        ? static_cast<uint32_t>(call & 0xff) : kFirstBat;
+    ctx->r5 = replacement;
     if (log_texts()) {
-        std::printf("[conker] uncensored: bleep sound played as sound %u\n", last);
+        std::printf("[conker] uncensored: bat tone 572 replaced with call %u\n", replacement);
     }
 }
 
@@ -392,7 +406,9 @@ const bool g_rom_hook = [] {
 }();
 }  // namespace
 
-bool conker::uncensored::enabled() { return g_enabled.load(std::memory_order_relaxed) && assets().present; }
+bool conker::uncensored::available() { return assets().present; }
+
+bool conker::uncensored::enabled() { return g_enabled.load(std::memory_order_relaxed) && available(); }
 
 const std::vector<conker::uncensored::Fill>* conker::uncensored::fills(uint32_t stream) {
     if (!enabled()) {
@@ -434,6 +450,6 @@ nlohmann::json conker::status::uncensored() {
 }
 
 conker::switches::Switch conker::switches::uncensored() {
-    // What this machine plays and shows. Story only: no multiplayer text or stream is changed.
-    return {"UNCENSORED", conker::uncensored::enabled, [](bool on) { g_enabled.store(on); }, true};
+    // The host controls this switch because subtitles and sample patches change game memory.
+    return {"UNCENSORED", conker::uncensored::enabled, [](bool on) { g_enabled.store(on); }};
 }
