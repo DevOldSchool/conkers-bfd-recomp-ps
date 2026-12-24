@@ -119,7 +119,8 @@ recompiled functions that called it.
   high <y>`, `trigger rumble left <x> right <y>`), as on a pad without Core
   Haptics. `CONKER_VIRTUAL_PAD_ID=<vendor>:<product>` (hex, `054c:0ce6` for a
   DualSense) and `CONKER_VIRTUAL_PAD_NAME=<text>` make the pads pose as
-  another make with a name of their own, to check that the lobby sends only
+  another make with a name of their own: controller 1's connecting then changes
+  the button pictures as the real pad's would, and it checks that the lobby sends only
   the make and model (`tools/net-test/lrun.sh pn` with them in HENV and GENV:
   each view lists the other machine's pad by model and its own by name).
 * **Rumble.** The title menu's "INSERT RUMBLE PAK" banner, which an N64 shows
@@ -210,8 +211,9 @@ recompiled functions that called it.
 * `CONKER_FRAME_INPUT_LOG=<file>` writes the input record of every game frame,
   the one place the game logic reads its input from
   (src/runtime/frame_input.cpp): the frame number, the VI, then per controller
-  port `flags:buttons,stick x,stick y,right x,right y` (flags 1 connected, 2
-  has a right stick, 4 Rumble Pak; sticks as the game reads them, the right
+  port `flags:buttons,stick x,stick y,right x,right y` (flags, in hex: 1
+  connected, 2 has a right stick, 4 Rumble Pak, the rest in
+  src/runtime/frame_input.hpp; sticks as the game reads them, the right
   stick in steps of 1/127) and each port's mouse as `m<captured>:dx,dy,zoom`
   (four of them; on one machine only port 1's moves, online each machine's
   mouse plays its own port). Its lines match `CONKER_FRAME_LOG`'s one for one.
@@ -279,6 +281,13 @@ recompiled functions that called it.
   of its call and whether `config/us.toml` already corrects it: those roll
   once a frame, and one that is a chance needs a 60 fps hook
   ([enhancements.md](enhancements.md#60-fps)).
+* `CONKER_SCRIPT_ROLL_LOG=1` logs each random test at `0x150AE198`. The
+  script interpreter jumps to the RNG inside the same recompiled region,
+  bypassing the function redirects used by `CONKER_ROLL_LOG`. Look for the
+  scene, script offset, divisor, 30 Hz step and whether the call ran or was
+  skipped. At 60 fps, scene 54 at offset `0xDDC` (divisor 255) and scene 6
+  at offset `0x21E` (divisor 500) should roll on step 1 and skip on step 0.
+  The actor can be busy even when the roll succeeds.
 * `CONKER_CALL_HASH_LOG=<file>` hashes the game thread's sequence of
   recompiled function entries (a line each 4096 calls and at the end of each
   frame), and `CONKER_CALL_HASH_REF=<log of another run>` compares as it

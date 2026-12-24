@@ -1,9 +1,6 @@
 {
   "ageLevel": {
-    "AU": 15,
-    "CA": 17,
-    "US": 17,
-    "default": 18
+    "default": 0
   },
   "applicationCategoryType": 0,
   "applicationDrmType": "free",
@@ -13,7 +10,7 @@
   "conceptId": "92064",
   "contentBadgeType": 1,
   "contentId": "UP9000-PPSA92064_00-CBFDRECOMPPS5000",
-  "contentVersion": "00.001.003",
+  "contentVersion": "00.001.004",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [

@@ -151,8 +151,9 @@ exits, so both must agree. A title registered before these files existed keeps e
 fields: register it again, or fill them in and restart the console. `tools/ps5/upload.sh` keeps the
 `/user/appmeta` copy in step.
 
-The age level (`ageLevel` in `param.json`) follows the original game's ratings: 17 in the US and Canada
-(ESRB M), 15 in Australia (MA15+), 18 elsewhere (PEGI 18).
+The title has no age restriction (`ageLevel` in `param.json` is 0 for every region), so the console's
+parental controls do not hold it back. A title registered with an older version (00.001.003 or before)
+keeps its old age level until it is registered again.
 
 The home screen's music is the port's own: `tools/ps5/make_home_music.py` renders it (a low
 drone and wind, soft rain and drips, two distant rolls of thunder; 42 s, 48 kHz stereo
