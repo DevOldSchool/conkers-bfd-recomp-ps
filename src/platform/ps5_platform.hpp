@@ -11,8 +11,8 @@ namespace conker::ps5 {
 inline const std::filesystem::path kTitleFolder = "/app0";
 
 // First thing in main, before SDL starts: the log (conker.log in the title folder, which stdout and
-// stderr go to unbuffered), crash handlers, a memory report, the imports the console lacks, SDL's
-// video driver, and the system's splash screen hidden.
+// stderr go to; the last three runs' are conker.1.log to conker.3.log), crash handlers, a memory
+// report, the imports the console lacks, SDL's video driver, and the system's splash screen hidden.
 void init();
 
 // Writes out anything buffered in the log.

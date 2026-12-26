@@ -117,7 +117,9 @@ PS5_HOST=<console's address> tools/ps5/upload.sh eboot.bin             # only wh
 The port is 2121 unless `PS5_HOST` names another (`<address>:<port>`); `PS5_DIR` changes
 `/data/homebrew`.
 
-`conker.log` in the title folder is the log, new each start, crash reports included: the signal, the
+`conker.log` in the title folder is the log, new each start; the last three runs' are kept as
+`conker.1.log` (the latest) to `conker.3.log`. A line a minute gives the time and the memory left, so a
+run the console ended without a crash report still says when. Crash reports are included: the signal, the
 address and the return addresses found from the frame pointers. Its first lines say how much memory
 the console gives the title and name any function the title imports that the console does not have
 (a call to one would end the game). Saves and settings are in `conker-recomp-data` there.
@@ -169,6 +171,7 @@ open-source encoder exists for that. The encoded file is in `tools/ps5/sce_sys/s
 | Memory | N64 memory is a kernel reservation backed by direct memory (`tools/patches/n64modernruntime-ps5.patch`); the RDRAM aliases are one direct allocation mapped three times (`src/runtime/memory.cpp`). |
 | Display | plume presents through `VK_KHR_display` (`tools/patches/plume-ps5.patch`); SDL uses its offscreen video driver. |
 | Shaders | RT64 compiles its ubershader pipelines on the calling thread: a thread that compiled with RADV crashes as it ends (`tools/patches/rt64-ps5.patch`). |
+| Thread-locals | Emulated by the toolchain; a destructor registered before anything else keeps their C++ destructors ahead of their memory being freed as a thread ends (`src/platform/ps5_platform.cpp`). |
 | Files | No working directory: relative paths are resolved against one the title keeps, starting at the title folder (`tools/ps5/ps5_paths.c`). No file dialog: `nfd` is a stub (`tools/ps5/nfd_stub.c`) and the ROM is found in the title folder. A save file put there over FTP belongs to root, so copying the new save over it fails; the save is then deleted and copied again (`tools/patches/n64modernruntime-ps5-save-copy.patch`). |
 | Linking | RADV is linked into the title (PS5_Vulkan's recipe, `tools/ps5/link-title.sh`), with C library functions the SDK lacks (`tools/ps5/ps5_libc.c`) and a table of every import, so the start-up can name the missing ones. |
 | DualSense | Adaptive triggers through `scePadSetTriggerEffect`; haptics and rumble synthesised as sound on the pad's vibration port (`src/platform/dualsense_ps5.cpp`). The `ps5.` lines of `feel.cfg` shape them: pitch, punch, the thud's roughness and length. |

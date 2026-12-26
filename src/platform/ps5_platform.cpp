@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <exception>
+#include <iterator>
 #include <string>
 #include <chrono>
 #include <system_error>
@@ -18,11 +21,15 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include "build_version.h"
 #include <SDL.h>
 #include <ps5platform/kernel.h>
 
 // libSceSystemService, which the SDK's headers do not declare.
 extern "C" int sceSystemServiceHideSplashScreen(void);
+
+// The SDK platform layer's (cxa.c): registers a thread_local object's destructor.
+extern "C" int __cxa_thread_atexit_impl(void (*destructor)(void*), void* object, void* dso);
 
 // Every import of the title by name and by its address once loaded, written by the title link
 // (tools/ps5/link-title.sh): an import the console lacks is left at 0, and a call to one ends the
@@ -38,6 +45,10 @@ namespace conker::ps5 {
 namespace {
 
 constexpr const char* kLogPath = "/app0/conker.log";
+// The logs of the runs before this one, the last first. The console says nothing useful about a crash,
+// and a title closed from its menu is killed much as a crashed one is, so every run's log is kept a while
+// rather than only those that look like crashes.
+constexpr const char* kEarlierLogPaths[] = {"/app0/conker.1.log", "/app0/conker.2.log", "/app0/conker.3.log"};
 
 int g_log_fd = 2;
 
@@ -117,6 +128,24 @@ void load_env() {
     std::fclose(file);
 }
 
+// The toolchain emulates thread_local: compiler-rt frees a thread's objects from one pthread key's
+// destructor, and the SDK runs their C++ destructors from another's. A thread's keys are gone through in
+// the order they were made, and the first use of any thread_local makes compiler-rt's, so a thread that
+// used one with a destructor ran it on freed memory as it ended (controller 1 switched off crashed the
+// game: the thread that prepares the new button pictures submits Vulkan work, which has several).
+// Registering a destructor before anything uses a thread_local makes the SDK's key the first.
+void order_thread_local_destructors() {
+    __cxa_thread_atexit_impl([](void*) {}, nullptr, nullptr);
+}
+
+// The last runs' logs move along by one, and the oldest goes. Failing (a first run has none) is fine.
+void keep_earlier_logs() {
+    for (size_t i = std::size(kEarlierLogPaths) - 1; i > 0; i--) {
+        std::rename(kEarlierLogPaths[i - 1], kEarlierLogPaths[i]);
+    }
+    std::rename(kLogPath, kEarlierLogPaths[0]);
+}
+
 // The log, new each run, before main: stdout and stderr go to it unbuffered, so a crash loses
 // nothing, and a crash before main still leaves a line saying the title started. A constructor of
 // the first priority, ahead of the C++ static initialisers.
@@ -124,6 +153,8 @@ void load_env() {
 // of its own (for the crash report's async-signal-safe writes) and stdout and stderr are reopened on
 // the same file. Everything appends, so the three never write over each other.
 __attribute__((constructor(101))) void open_log() {
+    order_thread_local_destructors();
+    keep_earlier_logs();
     const int fd = open(kLogPath, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0666);
     if (fd < 0) {
         return;
@@ -202,7 +233,27 @@ void crash_handler(int sig, siginfo_t* info, void* context) {
     _exit(128 + sig);
 }
 
+// An exception nobody caught: what it was, and what the buffered log still held, then abort(), whose
+// signal's report above has the stack it was thrown from.
+[[noreturn]] void terminate_handler() {
+    write_text("\n[conker] fatal: uncaught exception");
+    if (const std::exception_ptr current = std::current_exception()) {
+        try {
+            std::rethrow_exception(current);
+        } catch (const std::exception& e) {
+            write_text(": ");
+            write_text(e.what());
+        } catch (...) {
+        }
+    }
+    write_text("\n");
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::abort();
+}
+
 void install_crash_handlers() {
+    std::set_terminate(terminate_handler);
     // The main thread's handler runs on a stack of its own, so a stack overflow there is reported too.
     static std::vector<uint8_t> alternate_stack(256 * 1024);
     stack_t stack{};
@@ -217,6 +268,28 @@ void install_crash_handlers() {
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
         sigaction(sig, &action, nullptr);
     }
+}
+
+// The local time, for matching the log with the console's error history and a player's account.
+std::string clock_time() {
+    const std::time_t now = std::time(nullptr);
+    char text[32] = "";
+    if (const std::tm* local = std::localtime(&now)) {
+        std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", local);
+    }
+    return text;
+}
+
+// Once a minute: a run the console ends without a signal (out of memory, a GPU fault) leaves no crash
+// report, and these lines then say when it stopped and whether memory was running out.
+void log_alive() {
+    size_t flexible = 0;
+    int64_t direct_start = 0;
+    size_t direct = 0;
+    sceKernelAvailableFlexibleMemorySize(&flexible);
+    sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), 0, &direct_start, &direct);
+    std::printf("[conker] PS5: %s, %zu MiB of flexible memory free, largest free direct block %zu MiB\n",
+                clock_time().c_str(), flexible >> 20, direct >> 20);
 }
 
 void report_memory() {
@@ -258,9 +331,15 @@ void init() {
     // to the file (the last quarter second before a crash can be missing).
     std::setvbuf(stdout, nullptr, _IOFBF, 1 << 18);
     std::setvbuf(stderr, nullptr, _IOFBF, 1 << 16);
+    std::printf("[conker] PS5: version %s, started %s\n", CONKER_BUILD_VERSION, clock_time().c_str());
     std::thread([] {
+        auto next_alive = std::chrono::steady_clock::now() + std::chrono::minutes(1);
         for (;;) {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            if (std::chrono::steady_clock::now() >= next_alive) {
+                next_alive += std::chrono::minutes(1);
+                log_alive();
+            }
             std::fflush(stdout);
             std::fflush(stderr);
         }
