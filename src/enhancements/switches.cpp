@@ -14,10 +14,9 @@ Switch sharp() {
     return {"SHARP TEXT", conker::display::sharp, conker::display::request_sharp, true};
 }
 
-// The current mode's shape, as the OPTIONS row sets it.
+// The picture's shape, as the OPTIONS row sets it.
 Switch widescreen() {
-    return {"WIDESCREEN", [] { return conker::display::widescreen(conker::display::current()); },
-            [](bool on) { conker::display::request_widescreen(conker::display::current(), on); }};
+    return {"WIDESCREEN", conker::display::widescreen, conker::display::request_widescreen};
 }
 
 }  // namespace
@@ -43,7 +42,7 @@ std::vector<Switch> all() {
         slow_zoom_aim(),
         pad_buttons(),
         frame_rate(),
-        smooth_motion(),
+        frame_interpolation(),
         my_view(),
         uncensored(),
     };
