@@ -27,7 +27,8 @@
 // CONKER_TEXTURE_PACKS=0 loads none. Before them come the built-in sharper font and menus, made from
 // the ROM (src/enhancements/sharp_font/sharp_font.cpp, src/enhancements/sharp_menus/sharp_menus.cpp),
 // so a pack can replace them. They load with the first graphics task, once the game has loaded the
-// ROM. With an Xbox or PlayStation pad or the keyboard, its button pictures come after the user's
+// ROM, except the menus and button pictures: those take a second or two to make, so they join while
+// the game starts (change_packs). With an Xbox or PlayStation pad or the keyboard, its button pictures come after the user's
 // packs too, so they win over a pack's N64 buttons (src/enhancements/pad_icons/pad_icons.cpp),
 // whatever the OPTIONS menu's text choice. When the pad changes only its pictures are replaced
 // (change_packs), as loading an HD pack again stops the game for a moment. CONKER_DUMP_TEXTURES=<dir> writes each texture the game
@@ -343,7 +344,9 @@ using PadKey = std::tuple<int, bool, conker::pad_icons::Shown>;
 struct Packs {
     std::shared_ptr<conker::soft_glows::Pack> glows;
     std::shared_ptr<RT64::FileSystem> font;
-    std::shared_ptr<RT64::FileSystem> menus;
+    // The menus' two parts (sharp_menus::Part), being made while the game starts.
+    std::shared_future<std::shared_ptr<RT64::FileSystem>> title;
+    std::shared_future<std::shared_ptr<RT64::FileSystem>> menus;
     // By Style, camera swap and the controls shown (pad_icons::shown), made when first wanted.
     std::map<PadKey, std::shared_ptr<RT64::FileSystem>> buttons;
     // The user's packs' pictures of the B pads in those, the same way (made while the packs are on).
@@ -356,16 +359,30 @@ struct Packs {
     bool pack_art_made = false;
 };
 
-Packs find_packs() {
+// How much of the art that takes long to make is in use. The game starts with none of it; then come
+// the title's menus, the button pictures and the rest of the menus.
+enum class Art { None, Title, Buttons, All };
+
+Art next_art(Art art) { return art == Art::All ? art : static_cast<Art>(static_cast<int>(art) + 1); }
+
+// `closing`, set when the game closes, stops the making of the menus; it outlives the packs.
+Packs find_packs(const std::atomic<bool>& closing) {
+    using conker::sharp_menus::Part;
     Packs packs;
+    packs.title = std::async(std::launch::async, [&closing]() -> std::shared_ptr<RT64::FileSystem> {
+        return conker::sharp_menus::enabled() ? conker::sharp_menus::make_pack(Part::Title, closing) : nullptr;
+    }).share();
+    packs.menus = std::async(std::launch::async, [&closing, title = packs.title] {
+        std::shared_ptr<RT64::FileSystem> menus;
+        title.wait();  // it has the processor first
+        if (conker::sharp_menus::enabled()) menus = conker::sharp_menus::make_pack(Part::Rest, closing);
+        if (menus) conker::sharp_menus::dump_packs(title.get(), menus);
+        return menus;
+    }).share();
     packs.glows = conker::soft_glows::make_pack();
     if (conker::sharp_font::enabled()) {
         packs.font = conker::sharp_font::make_pack(recomp::get_rom());
         if (packs.font) conker::sharp_font::dump_pack(*packs.font);
-    }
-    if (conker::sharp_menus::enabled()) {
-        packs.menus = conker::sharp_menus::make_pack();
-        if (packs.menus) conker::sharp_menus::dump_pack(*packs.menus);
     }
     const char* setting = std::getenv("CONKER_TEXTURE_PACKS");
     if (setting == nullptr || std::string(setting) != "0") {
@@ -393,8 +410,10 @@ PackSlot memory_slot(const std::shared_ptr<RT64::FileSystem>& pack, const std::s
 
 // The packs for `choice`: the built-in font and menus only if it is sharp, and its pad's button
 // pictures (the redrawn N64 ones also only if sharp; an Xbox or PlayStation pad's and the
-// keyboard's always, as they say which button to press), drawn here if they are not in `packs` yet.
-std::vector<PackSlot> pack_slots(Packs& packs, const PackChoice& choice) {
+// keyboard's always, as they say which button to press). The menus and buttons are left
+// out unless `art` asks for them: it waits for the menus, and makes buttons not in `packs` yet, which
+// can take seconds in all.
+std::vector<PackSlot> pack_slots(Packs& packs, const PackChoice& choice, Art art) {
     using conker::pad_icons::Style;
     Style pad = choice.pad;
     if (pad == Style::N64 && !choice.sharp) pad = Style::Original;
@@ -403,7 +422,7 @@ std::vector<PackSlot> pack_slots(Packs& packs, const PackChoice& choice) {
     const conker::pad_icons::Shown shown = conker::pad_icons::shown(pad, swapped);
     const PadKey key{int(pad), swapped, shown};
     std::shared_ptr<RT64::FileSystem>& buttons = packs.buttons[key];
-    if (!buttons) buttons = conker::pad_icons::make_pack(pad, shown);
+    if (art >= Art::Buttons && !buttons) buttons = conker::pad_icons::make_pack(pad, shown);
     const std::string buttons_name = std::string("built-in ") + conker::pad_icons::name(pad) + " buttons";
     // An Xbox, PlayStation or keyboard set says which button to press, so it goes after the user's
     // packs and wins over their redrawn N64 buttons (an HD pack replaces most of them); the redrawn
@@ -414,7 +433,8 @@ std::vector<PackSlot> pack_slots(Packs& packs, const PackChoice& choice) {
     std::vector<PackSlot> slots;
     slots.push_back(memory_slot(packs.glows, "built-in soft glows"));
     slots.push_back(memory_slot(choice.sharp ? packs.font : nullptr, "built-in sharp font"));
-    slots.push_back(memory_slot(choice.sharp ? packs.menus : nullptr, "built-in sharp menus"));
+    slots.push_back(memory_slot(choice.sharp && art >= Art::Title ? packs.title.get() : nullptr, "built-in sharp title"));
+    slots.push_back(memory_slot(choice.sharp && art >= Art::All ? packs.menus.get() : nullptr, "built-in sharp menus"));
     slots.push_back(memory_slot(buttons_last ? nullptr : buttons, buttons_name));
     for (const std::filesystem::path& pack : user_list) {
         slots.push_back({pack, "texture pack " + pack.filename().string()});
@@ -471,18 +491,20 @@ bool font_replaced(const Packs& packs, const PackChoice& choice) {
 // Another choice's packs, made on a thread of their own (Rt64Renderer::change_packs).
 struct PackChange {
     PackChoice choice;
+    Art art;
     Packs packs;  // with the pictures drawn for it
     std::vector<PackSlot> slots;
     std::vector<RT64::ReplacementSwap> swaps;  // the slots that differ from those in use
 };
 
 // `slots` are those in use, and stay so until the change is made.
-PackChange prepare_pack_change(RT64::TextureCache& cache, Packs packs, const std::vector<PackSlot>& slots, const PackChoice& choice) {
+PackChange prepare_pack_change(RT64::TextureCache& cache, Packs packs, const std::vector<PackSlot>& slots, const PackChoice& choice, Art art) {
     RT64::Thread::setCurrentThreadPriority(RT64::Thread::Priority::Low);  // the game goes first (Windows only: RT64 leaves other systems' alone)
     PackChange change;
     change.choice = choice;
+    change.art = art;
     change.packs = std::move(packs);
-    change.slots = pack_slots(change.packs, choice);
+    change.slots = pack_slots(change.packs, choice, art);
     for (size_t i = 0; i < change.slots.size(); i++) {
         const RT64::ReplacementDirectory& directory = change.slots[i].directory;
         if (i >= slots.size() || directory.fileSystem != slots[i].directory.fileSystem) {
@@ -572,10 +594,10 @@ public:
         // Multisample anti-aliasing from the GRAPHICS page (4X until the player chooses); RT64's
         // setup turns it off if the GPU cannot draw with that many samples.
         app_->userConfig.antialiasing = rt64_antialiasing(conker::display::antialiasing());
-        // Smooth motion (conker::frame_rate::smooth): RT64 draws pictures between two of the game's
+        // Frame interpolation (conker::frame_rate::smooth): RT64 draws pictures between two of the game's
         // frames by matching their draw calls and blending the transforms, at the display's refresh
         // rate, or with CONKER_REFRESH=<hz> at that rate (no faster than the display). It can be
-        // switched while the game runs (apply_smooth_motion).
+        // switched while the game runs (apply_frame_interpolation).
         if (const char* refresh = std::getenv("CONKER_REFRESH"); refresh != nullptr && refresh[0] != '\0') {
             if (const int hz = std::atoi(refresh); hz > 0) {
                 smooth_rate_ = RT64::UserConfiguration::RefreshRate::Manual;
@@ -612,7 +634,7 @@ public:
         applied_smooth_ = conker::frame_rate::smooth();
         app_->userConfig.refreshRate = applied_smooth_ ? smooth_rate_ : RT64::UserConfiguration::RefreshRate::Original;
         if (applied_smooth_) {
-            std::printf("[conker] smooth motion on\n");
+            std::printf("[conker] frame interpolation on\n");
         }
         // Every present is counted (the debug menu's SHOW FPS) and, with CONKER_LATENCY_LOG, logged.
         RT64::SetPresentHook([](uint64_t tag, int index, int count) { conker::latency::presented(tag, index, count); });
@@ -756,7 +778,12 @@ public:
         const uint32_t copies = conker::display::frame_copy_count();
         tasks_without_copy_ = copies != seen_copies_ ? 0 : tasks_without_copy_ + 1;
         seen_copies_ = copies;
-        update_packs();
+        // See conker::display::distant_detail: a pack's smaller levels are made when it first loads
+        // with the setting on, and kept, so that later switches only change the sampler.
+        const bool mips = conker::display::distant_detail();
+        const bool prepare_mips = mips && !app_->textureCache->preparePNGMipmaps.exchange(true);
+        app_->textureCache->usePNGMipmaps.store(mips);
+        update_packs(prepare_mips);
         if (widen_font_rects_) {
             widen_font_rects(memory, task_list);
         }
@@ -786,7 +813,7 @@ public:
         // With frame interpolation, the game's own rate: RT64 otherwise reads it from the VI history,
         // where a frame that took one retrace too many reads as no steady rate and switches
         // interpolation off for a few frames (often under load, as when turning the camera fast).
-        apply_smooth_motion();
+        apply_frame_interpolation();
         if (applied_smooth_) {
             app_->state->setRefreshRate(conker::frame_rate::sixty_fps() ? 60 : 30);
         }
@@ -881,6 +908,7 @@ public:
 
     void shutdown() override {
         if (app_ != nullptr) {
+            closing_ = true;
             pack_change_ = {};  // waits for it: it loads textures with the renderer's device
             app_->end();
         }
@@ -929,8 +957,8 @@ private:
     RT64::UserConfiguration::RefreshRate smooth_rate_ = RT64::UserConfiguration::RefreshRate::Display;
     bool applied_smooth_ = false;
 
-    // Smooth motion switched on or off (the OPTIONS page's FRAME RATE row, the debug menu).
-    void apply_smooth_motion() {
+    // Frame interpolation switched on or off (the GRAPHICS page's row, the debug menu).
+    void apply_frame_interpolation() {
         const bool smooth = conker::frame_rate::smooth();
         if (smooth == applied_smooth_) {
             return;
@@ -938,7 +966,7 @@ private:
         applied_smooth_ = smooth;
         app_->userConfig.refreshRate = smooth ? smooth_rate_ : RT64::UserConfiguration::RefreshRate::Original;
         app_->updateUserConfig(false);
-        std::printf("[conker] smooth motion %s\n", smooth ? "on" : "off");
+        std::printf("[conker] frame interpolation %s\n", smooth ? "on" : "off");
     }
 
     static RT64::UserConfiguration::Antialiasing rt64_antialiasing(int samples) {
@@ -954,9 +982,9 @@ private:
     // the new sample count (as its own inspector does), waiting for its queues to go idle first, so
     // this runs where updateScreen does; the frame buffers start again empty, like a new resolution.
     int applied_samples_ = 1;
-    // See conker::display::sharp_distance: RT64's texture LOD scale.
-    void apply_sharp_distance() {
-        const bool sharp = conker::display::sharp_distance();
+    // See conker::display::distant_detail: RT64's texture LOD scale.
+    void apply_distant_detail() {
+        const bool sharp = conker::display::distant_detail();
         if (sharp == app_->enhancementConfig.textureLOD.scale) {
             return;
         }
@@ -1031,12 +1059,12 @@ private:
             return;
         }
         apply_antialiasing();
-        apply_sharp_distance();
+        apply_distant_detail();
         const conker::display::Mode mode = conker::display::current();
         const bool windowed = mode == conker::display::Mode::Windowed;
         const int scale = windowed ? conker::display::window_scale() : conker::display::screen_scale();
         const bool native = !conker::display::fill(mode);
-        const bool wide = conker::display::widescreen(mode);
+        const bool wide = conker::display::widescreen();
         const bool supersample = conker::display::supersampling();
         if (scale == applied_scale_ && native == applied_native_ && wide == applied_wide_ &&
             supersample == applied_supersample_) {
@@ -1078,7 +1106,7 @@ private:
     void load_packs(const PackChoice& choice, bool report) {
         pack_change_stale_ = true;
         used_packs_ = choice;
-        pack_slots_ = pack_slots(packs_, choice);
+        pack_slots_ = pack_slots(packs_, choice, art_);
         const bool any = std::any_of(pack_slots_.begin(), pack_slots_.end(), [](const PackSlot& slot) { return !slot.name.empty(); });
         bool loaded = false;
         if (any) {
@@ -1088,19 +1116,21 @@ private:
         } else {
             app_->textureCache->clearReplacementDirectories();
         }
-        note_packs(pack_slots_, loaded, report);
+        note_packs(pack_slots_, loaded, report || (any && !loaded));
         if (!loaded) pack_slots_.clear();
         widen_font_rects_ = loaded && font_replaced(packs_, choice);
     }
 
     // Follows the pad, the OPTIONS menu's text choice and the controls' mapping. Drawing a pad's
     // pictures takes up to a second, so another thread makes them and loads their textures, and the
-    // pictures in use stay until they are ready.
+    // pictures in use stay until they are ready. The first ones, and the menus', are made the same
+    // way while the game starts: nothing shows them before the title.
     void change_packs(const PackChoice& choice) {
         if (!pack_change_.valid()) {
-            if (choice == used_packs_) return;
+            if (choice == used_packs_ && art_ == Art::All) return;
             pack_change_stale_ = false;
-            pack_change_ = std::async(std::launch::async, prepare_pack_change, std::ref(*app_->textureCache), packs_, pack_slots_, choice);
+            pack_change_ = std::async(std::launch::async, prepare_pack_change, std::ref(*app_->textureCache), packs_, pack_slots_, choice,
+                                      next_art(art_));
             return;
         }
         if (pack_change_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
@@ -1108,33 +1138,38 @@ private:
         packs_.buttons.merge(change.packs.buttons);
         packs_.pack_pads.merge(change.packs.pack_pads);
         if (pack_change_stale_ || !(change.choice == choice)) return;  // changed since: the next frame starts again
-        const bool new_pad = choice.pad != used_packs_.pad || choice.shown != used_packs_.shown;
+        const bool report = change.art == Art::All &&
+                            (art_ != Art::All || choice.pad != used_packs_.pad || choice.shown != used_packs_.shown);
+        art_ = change.art;
         if (!app_->textureCache->swapReplacementDirectories(change.swaps)) {
-            load_packs(choice, new_pad);
+            load_packs(choice, report);
             return;
         }
         used_packs_ = choice;
         pack_slots_ = std::move(change.slots);
         widen_font_rects_ = font_replaced(packs_, choice);
-        note_packs(pack_slots_, true, new_pad);
+        note_packs(pack_slots_, true, report);
     }
 
-    void update_packs() {
+    // `load_again`: the user's packs need loading again whatever the choice.
+    void update_packs(bool load_again) {
         const PackChoice choice = current_pack_choice();
         if (!packs_loaded_) {
             packs_loaded_ = true;
-            packs_ = find_packs();
-            load_packs(choice, true);
-        } else if (choice.user != used_packs_.user) {
-            load_packs(choice, true);
+            packs_ = find_packs(closing_);
+            load_packs(choice, false);  // reported when the menus and buttons join them
+        } else if (load_again || choice.user != used_packs_.user) {
+            load_packs(choice, choice.pad != used_packs_.pad || choice.shown != used_packs_.shown || choice.user != used_packs_.user);
         } else {
             change_packs(choice);
         }
     }
 
     std::unique_ptr<RT64::Application> app_;
+    std::atomic<bool> closing_{false};  // before packs_, whose menus are made with it
     bool packs_loaded_ = false;      // the packs were found (with the first graphics task)
     Packs packs_;
+    Art art_ = Art::None;            // moved on by change_packs
     PackChoice used_packs_;          // the choice whose packs are in use
     std::vector<PackSlot> pack_slots_;  // those packs, empty when RT64 has none
     // The change being prepared, and whether every pack was loaded again since it was started, which

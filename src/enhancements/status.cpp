@@ -85,7 +85,7 @@ nlohmann::json enhancements(uint8_t* rdram) {
         adaptive_triggers(),
         consistent_controls(),
         frame_rate(),
-        smooth_motion(),
+        frame_interpolation(),
         my_view(),
         enhancement("sharp_font", "Sharper text", sharp_font, "CONKER_SHARP_FONT", sharp_options),
         enhancement("sharp_menus", "Sharper menus", sharp_menus, "CONKER_SHARP_MENUS", sharp_options),
@@ -109,7 +109,7 @@ nlohmann::json settings() {
     return {
         {"display",
          {{"mode", conker::display::name(mode)},
-          {"widescreen", conker::display::widescreen(mode)},
+          {"widescreen", conker::display::widescreen()},
           {"scale", scale},
           {"width", width},
           {"height", conker::display::kPictureHeight * scale},

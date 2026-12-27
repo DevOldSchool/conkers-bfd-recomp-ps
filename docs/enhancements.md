@@ -7,9 +7,9 @@ off for a run. The summary is in the [README](../README.md#enhancements).
 ## Display options
 
 The OPTIONS page of the title menu has volume, controls and GRAPHICS rows
-under the sound setting. GRAPHICS (A, or left or right) opens a page of eight
-rows, from WINDOWED to FRAME RATE, drawn the same way in the order below; B
-goes back to OPTIONS.
+under the sound setting. GRAPHICS (A, or left or right) opens a page of nine
+rows, from WINDOWED to FRAME INTERPOLATION, drawn the same way in the order
+below; B goes back to OPTIONS.
 
 * VOLUME, from OFF to 100% in steps of 10%, stopping at either end. It turns
   down what the game plays (the sound effects, music and speech together),
@@ -35,9 +35,10 @@ goes back to OPTIONS.
   (384x216 for each multiple), and covering the screen the picture takes the
   display's own shape (16:9, 16:10 or ultrawide). The HUD and menus stay in
   the middle, and the circle wipe that opens and closes a scene covers the
-  whole width. Covering the screen is widescreen by default; a window is 4:3
-  by default, as on an N64. The game decides what to draw for the widened
-  view too, so the level, props and characters at the sides are not left
+  whole width. It is one setting for the window and the full screen,
+  widescreen by default (a `display.cfg` from before, with one for each,
+  keeps the shape of the mode it was left in). The game decides what to draw
+  for the widened view too, so the level, props and characters at the sides are not left
   out as they were past the edges of its 4:3 view
   (`CONKER_WIDESCREEN_CULLING=0` keeps the 4:3 choice); the tiled sky gets
   vertex buffers big enough for the extra tiles. The metal frame of the
@@ -83,7 +84,7 @@ goes back to OPTIONS.
   as well, and averages each 2x2 block down to the chosen size, which
   smooths every edge, and shimmering texture detail too, far more. It costs
   about four times the GPU work: in a 1920x1080 window on an M1 Pro at 60
-  FPS SMOOTH, 104 pictures a second were shown instead of 115 and input
+  fps with frame interpolation, 104 pictures a second were shown instead of 115 and input
   took about 12 ms longer to show; three times the resolution was too much
   (47 game frames a second). RT64 lined a downsampled picture up for its
   native size, which moved a supersampled one up to a few pixels to the left
@@ -96,16 +97,30 @@ goes back to OPTIONS.
   Until a choice is made the default is 4X, or 2X on a GPU without 4X, and
   OFF on a software renderer or one without programmable sample positions
   (which RT64 needs for multisampling); display.cfg only gets an
-  `antialiasing=` line once one is chosen, and the terminal says which is in
+  `antialiasing=` line once one is chosen (a count the graphics card cannot
+  draw with becomes the most below it), and the terminal says which is in
   use at the start (`anti-aliasing 4x (default 4x, ...)`).
 * SHARP TEXT or ORIGINAL TEXT: the [sharper text](#sharper-text) and
   [menus](#sharper-menus), or the game's own. It switches at once and is on
   by default.
-* SHARP DISTANCE (the default) or BLURRY DISTANCE: RT64 picks the smaller
-  copies Rare made of the ground and wall textures for the window's
-  resolution, not the N64's 240 lines, so the ground stays detailed into the
-  distance; BLURRY DISTANCE is how the console drew it. Saved in display.cfg
-  as `sharp_distance=`; the debug menu's DEBUG VIEW has the same switch.
+* DISTANT DETAIL ON (the default) or OFF: how the ground and walls look as
+  they get further away. OFF is how the console drew it: the game swaps
+  their textures for smaller copies Rare made, picked for the N64's 240
+  lines, so the ground turns blurry a few steps away. ON picks those copies
+  for the window's resolution.
+
+  With a texture pack, ON does not use those smaller copies at all. RT64
+  makes smaller levels of the pack's own full-detail PNG in memory and draws
+  the world with them, filtered anisotropically, so the ground keeps its
+  detail at a shallow angle without flickering as you walk
+  (`tools/patches/rt64-png-mipmaps.patch`). This covers PNGs of at least
+  16x16 whose sides divide by four; DDS packs keep their own levels. A cutout
+  gets two smaller levels only, so it does not thin out far away. The levels
+  add about a third to the pack's memory. If the game started with this off,
+  turning it on loads the packs again once.
+
+  Saved in display.cfg as `sharp_distance=`, the setting's first name; the
+  debug menu's DEBUG VIEW has the same switch.
 * TEXTURE PACKS (the default) or N64 TEXTURES: whether the
   [texture packs](#texture-packs) in `conker-recomp-data/texture_packs` are
   used, to compare a pack with the game's own textures in place. The
@@ -113,10 +128,12 @@ goes back to OPTIONS.
   the packs again, so a big pack takes a moment. Saved in display.cfg as
   `texture_packs=`; the debug menu's DEBUG VIEW PACKS row is the same switch.
 * FRAME RATE: 30 FPS (the original, and the default, since not every machine
-  holds 60), 60 FPS ([60 fps](#60-fps)), or 60 FPS SMOOTH (60 fps with
-  [smooth motion](#smooth-motion)). Kept in
+  holds 60) or 60 FPS ([60 fps](#60-fps)). Kept in
   `conker-recomp-data/frame_rate.cfg`. Not online, where the session plays at
   the host's frame rate.
+* FRAME INTERPOLATION ON or OFF (the default): pictures drawn between the
+  game's frames, up to the display's refresh rate
+  ([frame interpolation](#frame-interpolation)). Kept in the same file.
 
 The window and the screen-covering modes each keep their own resolution,
 shape and fill. F11, Cmd+Enter, Alt+Enter or Ctrl+Cmd+F switch between the
@@ -140,8 +157,11 @@ boot.
 ## Skip any cutscene
 
 On an N64, L only skips a cutscene already watched, and some, such as the
-whole opening of a new game, not at all. Here L skips every cutscene, the
-first time too. Skipping any part of the opening goes on to where Conker
+whole opening of a new game, not at all. Here L skips them all, the first
+time too, except the game's ending and the short game over film, which keep
+the game's own rules: the ending plays in full, as the credits only follow
+once it has run to its end, and L or A as the game over film starts goes to
+the title menu. Skipping any part of the opening goes on to where Conker
 wakes up, its own skip target in the game's data (about 45 seconds into a
 new game instead of 7 minutes). `CONKER_SKIP_CUTSCENES=0` keeps the original
 rules.
@@ -267,15 +287,15 @@ button. Up and down choose a row, A or left and right change it, B goes back:
     when the menu closes, since the renderer keeps its settings while the
     pause menu shows its copy of the last frame.
   * PACKS: the GRAPHICS page's TEXTURE PACKS row, ON or OFF.
-  * SHARP DISTANCE: the GRAPHICS page's row of that name, ON or OFF.
+  * DISTANT DETAIL: the GRAPHICS page's row of that name, ON or OFF.
 * ENHANCEMENTS: every enhancement that can be switched while the game
   runs, each ON or OFF, starting as its `CONKER_*` variable set it: SHARP
-  TEXT (the sharper text and menus), WIDESCREEN (the current mode's shape),
+  TEXT (the sharper text and menus), WIDESCREEN,
   WIDESCREEN CULLING, SKIP INTRO, SKIP CUTSCENES, PAUSE SAVE AND LOAD, EXIT
   GAME, SAVE SNAPSHOTS, SURROUND DEFAULT, MP CHARACTERS, MORE BOTS, FULL DETAIL, DRAW
   DISTANCE, HAPTICS, ADAPTIVE TRIGGERS, CONSISTENT CONTROLS, SLOW ZOOM AIM (the
   CONTROLS page's, here only until the game is closed), PAD BUTTONS,
-  60 FPS, SMOOTH MOTION, MY VIEW (online: only your own
+  60 FPS, FRAME INTERPOLATION, MY VIEW (online: only your own
   view and sounds, see docs/online-play.md) and UNCENSORED, in a list like LOAD REPORT's
   (nine rows at a time, scrolling). A or left and right switch the chosen one.
   SHARP TEXT and WIDESCREEN are the OPTIONS rows' settings and are kept in
@@ -705,12 +725,14 @@ Set `CONKER_SOFT_GLOWS=0` to compare with the original lighting.
 
 ## Sharper text
 
-The game's text font is enlarged 8 times with Super-xBR, a pixel-art
-upscaler, from the glyphs in your ROM when the game starts: the same
-letters, smoother and less blurred than the N64's filtering. The game draws
-each glyph a little short of its edges, which its blur hides, so those
-rectangles are widened over each glyph's empty border and the sharper
-letters are not cut off (`src/platform/font_rects.cpp`). The bubbles'
+The game's text font is redrawn 8 times larger from the glyphs in your ROM
+when the game starts: the same letters as solid shapes with clean edges,
+close to the HD texture pack's font. The grey texels at a letter's edges say
+how much of each texel its strokes cover, and the shape is corrected until
+it covers the same. The game draws each glyph a little short of its edges,
+which its blur hides, so those rectangles are widened over each glyph's empty
+border and the sharper letters are not cut off
+(`src/platform/font_rects.cpp`). The bubbles'
 pictures, such as the "more..." under a thought bubble, are drawn starting
 on a whole texel: the game sometimes starts them half a texel into a row,
 which blends each row into the next so the word looks doubled.
@@ -720,16 +742,20 @@ which blends each row into the next so the word looks doubled.
 
 The menus' lettered signs and headings (GAME1, OPTIONS, PLAY, the chapter
 names, the multiplayer modes, PAUSED and the rest) are drawn unfiltered, so
-at high resolutions they show as blocks. They are enlarged 4 times with
-Super-xBR from your ROM when the game starts, each heading as one picture so
-no seams show between its tiles, and so are the menus' joystick, the OPTIONS
+at high resolutions they show as blocks. They are redrawn 4 times
+larger from your ROM when the game starts, with their edges straightened and
+sharpened (the painted headings most, the green signs and the icons more
+gently, to keep their glow and shading) and Rare's shapes and colours kept, each
+heading as one picture so no seams show between its tiles, and so are the menus' joystick, the OPTIONS
 speakers, the button prompts, the multiplayer heads and player pieces and the
 pause menu's coloured digits and dollar sign. The small P1 to P4 badges use the
 large badges' artwork. The speech and thought bubbles, and their shadows,
-are enlarged the same way. Other pictures such as most of the small
+are enlarged with Super-xBR, a pixel-art upscaler. Other pictures such as most of the small
 statistics icons, among them the skull over the kills on a match's pause
 screen, are left as they are. `CONKER_SHARP_MENUS=0` keeps the original
-signs; the OPTIONS row turns the sharper text and menus off together.
+signs; the OPTIONS row turns the sharper text and menus off together. They
+are made in the background while the game starts, so it does not wait for them:
+the title's first, then the button pictures and the rest.
 
 ## Texture packs
 
@@ -780,14 +806,22 @@ direction through a phase, and sprites keep their flip flags for each pair
 of draws. Multiplayer pickups grow, settle and shrink over the same amount
 of time at either rate. Their respawn timer is unchanged.
 
+The MULTI match scripts serve two sides on alternate frames: the two teams' gas
+canisters in Total War, the flags in Colors, and half of the bots at a time.
+Each side now keeps its turn for two frames, so its waits count at the 30 fps
+rate. Without this, one team's canister could stay away for the whole match.
+Heist's script counts two waits by frames: how soon the loose money bag may turn
+away from a player again, and one for a team's bots. They count at the 30 fps
+rate too, and lasted half as long before.
+
 We compared timers, motion and random calls at both rates in saved scenes and
 checked random calls in two-player MULTI matches (`CONKER_ROLL_LOG`,
 [diagnostics.md](diagnostics.md)).
 There may still be differences in situations those runs did not reach.
 
-## Smooth motion
+## Frame interpolation
 
-Off by default (60 FPS SMOOTH on the GRAPHICS page; `CONKER_SMOOTH=0` or `1` for
+Off by default (FRAME INTERPOLATION on the GRAPHICS page; `CONKER_SMOOTH=0` or `1` for
 one run). RT64 draws pictures between the game's frames, up to the display's
 refresh rate: on a 120 Hz display, two pictures for each frame at 60 fps or four
 at 30 fps. It matches each frame's draw calls with the last one's and blends

@@ -15,7 +15,8 @@
 // which net/net_play draws in its own display list over the picture, above the memory every machine
 // keeps the same.
 //
-// CONKER_LOBBY_SCRIPT=<file> drives the lobby for tests, a line each: "<ms> <action> [text]", the
+// CONKER_LOBBY_SCRIPT=<file> (test builds only, -DCONKER_SCRIPTED_INPUT=ON) drives the lobby, a line
+// each: "<ms> <action> [text]", the
 // time from the page first opening; actions: name <text>, host [port], join <address or code>,
 // joinlan [host name], ready, start, kick <n>, leave, leavesession, quit, close, open,
 // nomods (RESTART WITHOUT MODS),
@@ -34,7 +35,8 @@ struct SDL_Window;
 
 namespace conker::lobby_ui {
 
-// The game's window, once made (main thread): loads the script, and opens the page for --net-lobby.
+// The game's window, once made (main thread): loads the script. The page --net-lobby asks for is opened
+// by update(), once the game runs.
 void set_window(SDL_Window* window);
 
 void open();
@@ -44,7 +46,7 @@ bool is_open();
 // Every SDL event, on the main thread; true if the page used it (keys while it is open).
 bool handle_event(const SDL_Event& event);
 
-// On the main thread, often: the script, the clipboard and the keyboard's text input.
+// On the main thread, often: --net-lobby's page, the script, the clipboard and the keyboard's text input.
 void update();
 
 // Once a frame on the game thread, from the debug menu's tick (on every screen, before the screen's
